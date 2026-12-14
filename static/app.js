@@ -93,15 +93,19 @@
     segments.hidden = !chapters.length; chapterPanel.hidden = !chapters.length;
     updateChapters();
   }
-  async function loadChapters(episode) {
+  async function episodeMetadata(episode, signal) {
+    const response = await fetch(episode.href + '/kapitoly.json', {signal, credentials: 'same-origin', cache: 'no-store'});
+    if (response.status === 404 || response.status === 410) return {available: false};
+    if (!response.ok) throw new Error('Episode metadata unavailable');
+    return response.json();
+  }
+  async function loadChapters(episode, metadata) {
     if (chapterController) chapterController.abort();
     const controller = new AbortController(); chapterController = controller;
     chapters = []; clearTimeline(); chapterSelect.replaceChildren(); chapterPanel.hidden = true;
     previousChapter.disabled = true; nextChapter.disabled = true;
     try {
-      const response = await fetch(episode.href + '/kapitoly.json', {signal: controller.signal, credentials: 'same-origin'});
-      if (!response.ok) return;
-      const data = await response.json();
+      const data = metadata ?? await episodeMetadata(episode, controller.signal);
       if (controller !== chapterController || !data.available || !Array.isArray(data.chapters)) return;
       chapterDuration = Number.isFinite(data.duration) && data.duration > 0 ? data.duration : 0;
       chapters = data.chapters.filter(ch => ch && typeof ch.title === 'string' && Number.isFinite(ch.start) && ch.start >= 0)
@@ -129,11 +133,11 @@
     if (!chapters.length) return;
     seek(chapters[Math.min(chapterIndex() + 1,chapters.length - 1)].start); update(); persist();
   });
-  function load(episode, position = 0) {
+  function load(episode, position = 0, metadata) {
     audio.pause(); current = episode; desiredPosition = Math.max(0, Number(position) || 0);
     title.textContent = episode.title; title.href = episode.href;
     audio.src = episode.audio; audio.load(); applySpeed();
-    announce(''); show(); loadChapters(episode);
+    announce(''); show(); loadChapters(episode, metadata);
   }
   function seek(position) {
     desiredPosition = Math.max(0, Number(position) || 0);
@@ -178,13 +182,20 @@
   document.getElementById('player-close').addEventListener('click', () => { audio.pause(); current = null; if (chapterController) chapterController.abort(); chapters = []; clearTimeline(); chapterPanel.hidden = true; audio.removeAttribute('src'); audio.load(); player.hidden = true; document.body.classList.remove('player-open'); try { localStorage.removeItem(key); } catch (_) {} });
   window.addEventListener('pagehide', persist);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persist(); });
-  try {
-    const saved = JSON.parse(localStorage.getItem(key));
-    if (saved && typeof saved.id === 'string' && typeof saved.title === 'string' && saved.audio === '/audio/' + encodeURIComponent(saved.id) && saved.href === '/podcasty/' + encodeURIComponent(saved.id)) {
+  async function restore() {
+    try {
+      const stored = localStorage.getItem(key);
+      const saved = JSON.parse(stored);
+      if (!saved || typeof saved.id !== 'string' || typeof saved.title !== 'string' || saved.audio !== '/audio/' + encodeURIComponent(saved.id) || saved.href !== '/podcasty/' + encodeURIComponent(saved.id)) return;
       if ([0.75, 1, 1.25, 1.5, 2].includes(Number(saved.speed))) speed.value = String(saved.speed);
-      load(saved, saved.position); // Restoring never auto-plays or overrides a pause.
-    }
-  } catch (_) { /* Corrupt or unavailable storage must not affect reading. */ }
+      const metadata = await episodeMetadata(saved);
+      // Playback selected during the check takes priority over the saved episode.
+      if (current || localStorage.getItem(key) !== stored) return;
+      if (metadata.available === false) localStorage.removeItem(key);
+      else if (metadata.available === true) load(saved, saved.position, metadata);
+    } catch (_) { /* Keep saved progress if availability cannot be checked right now. */ }
+  }
+  restore();
 })();
 
 /* Replace public page content without replacing the active audio element. */
